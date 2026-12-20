@@ -29,6 +29,11 @@ class CatalogTests(unittest.TestCase):
             albums = retrieve_music_context.invoke({"mode": "albums"})
         self.assertEqual(len(albums["items"]), 5)
         self.assertEqual(len({x["album"] for x in albums["items"]}), 5)
+        self.assertTrue(all(set(item) == {"album", "artist"} for item in albums["items"]))
+        with patch("services.cd_service.get_db_session", self.sessions):
+            collection = retrieve_music_context.invoke({"mode": "cd_collection", "limit": 50})
+        self.assertEqual(len(collection["items"]), 8)
+        self.assertTrue(all(set(item) == {"album", "artist"} for item in collection["items"]))
 
     def test_movie_genre_and_director(self):
         with patch("tools.movies.get_db_session", self.sessions):

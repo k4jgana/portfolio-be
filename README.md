@@ -290,7 +290,7 @@ This will use the `OpenAIEmbeddings` and `PineconeVectorStore` objects you alrea
 ```bash
 curl -X POST "http://127.0.0.1:8000/ask" \
   -H "Content-Type: application/json" \
-  -d '{"query":"Recommend me music similar to Nenad recent listens", "visitor_id":"visitor_123","chat_session_id":"session_abc","email":"guest"}'
+  -d '{"query":"Recommend five albums from Nenad’s CD collection", "visitor_id":"visitor_123","chat_session_id":"session_abc","email":"guest"}'
 ```
 
 ## Film and music catalog
@@ -299,7 +299,9 @@ The private collection manager exposes CDs and films under authenticated `/cd-ap
 Music and film recommendations use the SQL catalog. Movie metadata comes from TMDB,
 using `TMBD_READ_ACCESS_TOKEN` (or `TMDB_READ_ACCESS_TOKEN`) or `TMDB_API_KEY`.
 Movie metadata lookups that fail can be retried in the manager. Music recommendations
-select five random albums directly from the CD table, including owned and wanted records.
+select five random albums directly from the CD table, across all ownership statuses.
+Chat responses receive album and artist names without ownership information. The private
+CD manager continues to track ownership.
 
 To import the Letterboxd CSV export and retry incomplete enrichment in the running
 backend, copy the CSV into the container and run:
