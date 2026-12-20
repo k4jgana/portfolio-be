@@ -3,12 +3,17 @@ import os
 import threading
 import time
 import json
+import hashlib
+import ipaddress
+import re
 from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from datetime import timedelta
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from openai import AuthenticationError, RateLimitError
@@ -37,6 +42,7 @@ from persistence import (
     SessionOwnershipError,
     upsert_visitor_and_session,
 )
+from services.decision_guard import DecisionUnavailable, is_allowed
 from runner import run
 from schemas import PendingActionResponse, QueryResponse, QueryRequest
 from cd_routes import router as cd_router
@@ -86,7 +92,7 @@ def _env_int(name: str, default: int, minimum: int) -> int:
 
 
 RATE_LIMIT_WINDOW_SECONDS = _env_int("RATE_LIMIT_WINDOW_SECONDS", 60, minimum=1)
-RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", 30, minimum=1)
+RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", 6, minimum=1)
 TRUST_X_FORWARDED_FOR = os.getenv("TRUST_X_FORWARDED_FOR", "false").strip().lower() in {
     "1",
     "true",
@@ -95,6 +101,8 @@ TRUST_X_FORWARDED_FOR = os.getenv("TRUST_X_FORWARDED_FOR", "false").strip().lowe
 _request_windows: dict[str, deque[float]] = defaultdict(deque)
 _rate_limit_lock = threading.Lock()
 _last_rate_cleanup = 0.0
+_repeat_windows: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+TRUSTED_CHAT_PROXY = os.getenv("TRUSTED_CHAT_PROXY", "").strip()
 
 # -----------------------------
 # CORS Middleware
@@ -130,6 +138,11 @@ async def health_ready():
 
 
 def _get_client_ip(request: Request) -> str:
+    if request.client and request.client.host == TRUSTED_CHAT_PROXY:
+        try:
+            return str(ipaddress.ip_address(request.headers.get("x-real-ip", "")))
+        except ValueError:
+            pass
     if TRUST_X_FORWARDED_FOR:
         forwarded_for = request.headers.get("x-forwarded-for")
         if forwarded_for:
@@ -166,6 +179,31 @@ def _allow_request(rate_limit_key: str) -> bool:
             return False
         bucket.append(now)
         return True
+
+
+def _is_repeated_query(ip_address: str, query: str) -> bool:
+    normalized = re.sub(r"\s+", " ", query.casefold()).strip()
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+    with _rate_limit_lock:
+        for key, bucket in list(_repeat_windows.items()):
+            while bucket and now - bucket[0] > 300:
+                bucket.popleft()
+            if not bucket:
+                del _repeat_windows[key]
+        bucket = _repeat_windows[(ip_address, digest)]
+        bucket.append(now)
+        return len(bucket) >= 3
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path == "/ask" and any(
+        error.get("loc") == ("body", "query") and error.get("type") == "string_too_long"
+        for error in exc.errors()
+    ):
+        return JSONResponse(status_code=400, content={"rejected": True})
+    return await request_validation_exception_handler(request, exc)
 
 
 def _safe_log_chat_event(db: Session, **kwargs) -> None:
@@ -357,7 +395,7 @@ def ask(query_request: QueryRequest, request: Request):
                 user_email = token_email
             is_admin = _is_admin_claims(claims)
 
-        rate_limit_key = f"{firebase_uid or 'anonymous'}:{ip_address}"
+        rate_limit_key = ip_address
         if not _allow_request(rate_limit_key):
             latency_ms = int((time.monotonic() - started_at) * 1000)
             _safe_log_chat_event(
@@ -380,7 +418,17 @@ def ask(query_request: QueryRequest, request: Request):
                 outcome="rate_limited",
                 status_code=429,
             )
-            raise HTTPException(status_code=429, detail="Too many requests. Please retry shortly.")
+            return JSONResponse(status_code=429, content={"rejected": True})
+
+        if _is_repeated_query(ip_address, query_request.query):
+            _safe_log_chat_event(
+                db, visitor_id=visitor_id, chat_session_id=chat_session_id,
+                event_type="rejected_repeat", status_code=403, query=query_request.query,
+                latency_ms=int((time.monotonic() - started_at) * 1000),
+                ip_address=ip_address, user_agent=user_agent, origin=origin, user_email=user_email,
+            )
+            _safe_complete_question_submission(db, request_id=request_id, outcome="rejected_repeat", status_code=403)
+            return JSONResponse(status_code=403, content={"rejected": True})
 
         try:
             upsert_visitor_and_session(
@@ -423,6 +471,21 @@ def ask(query_request: QueryRequest, request: Request):
         history_messages = _history_messages(
             get_recent_messages(db, chat_session_id=chat_session_id, max_messages=12)
         )
+        try:
+            allowed = is_allowed(query_request.query, history_messages, is_admin)
+        except DecisionUnavailable:
+            _safe_complete_question_submission(db, request_id=request_id, outcome="decision_unavailable", status_code=503)
+            raise HTTPException(status_code=503, detail="The assistant is temporarily unavailable.")
+        if not allowed:
+            _safe_log_chat_event(
+                db, visitor_id=visitor_id, chat_session_id=chat_session_id,
+                event_type="rejected_decision", status_code=403, query=query_request.query,
+                latency_ms=int((time.monotonic() - started_at) * 1000),
+                ip_address=ip_address, user_agent=user_agent, origin=origin, user_email=user_email,
+            )
+            _safe_complete_question_submission(db, request_id=request_id, outcome="rejected_decision", status_code=403)
+            return JSONResponse(status_code=403, content={"rejected": True})
+
         run_result = run(
             query_request.query,
             chat_session_id=chat_session_id,

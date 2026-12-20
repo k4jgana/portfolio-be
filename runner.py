@@ -3,8 +3,9 @@ import logging
 from dataclasses import dataclass
 from typing import Iterable, cast
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from graphs.user_chat import get_admin_graph, get_guest_graph
 from schemas import AgentState, AdminActionProposal
@@ -54,18 +55,14 @@ def run(
         "recursion_limit": GRAPH_RECURSION_LIMIT,
     }
 
-    initial_messages: list[BaseMessage] = [HumanMessage(content=user_query)]
-    # On a first checkpointed request, retain legacy persisted turns. Once a
-    # checkpoint exists, passing only the new message prevents duplication.
+    initial_messages: list[BaseMessage] = [*(history_messages or [])[-12:], HumanMessage(content=user_query)]
     try:
         snapshot = graph.get_state(config)
-        if not snapshot.values.get("messages") and history_messages:
-            initial_messages = [*history_messages, *initial_messages]
-    except Exception:
-        # SQLite fallback and old compiled graphs continue to use relational
-        # history without making a chat request fail.
-        if history_messages:
-            initial_messages = [*history_messages, *initial_messages]
+        if snapshot.values.get("messages"):
+            initial_messages.insert(0, RemoveMessage(id=REMOVE_ALL_MESSAGES))
+    except Exception as exc:
+        if graph.checkpointer is not None:
+            raise RuntimeError("The assistant conversation is temporarily unavailable.") from exc
 
     initial_state: AgentState = {"messages": initial_messages}
     try:

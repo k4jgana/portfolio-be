@@ -52,12 +52,12 @@ The two variants are compiled once and cached with separate fixed allowlists.
 ├─ services/                    # data integrations
 ├─ tools/
 │  ├─ index.py                  # knowledge retrieval
-│  ├─ spotify.py                # normalized music context
-│  ├─ letterboxd.py             # normalized movie context
+│  ├─ music.py                  # collection-based music context
+│  ├─ movies.py                 # collection-based film context
 │  └─ master_tools.py           # admin-only mutations
 ├─ utils/
 │  ├─ settings.py               # validated runtime settings
-│  ├─ constants.py              # lazy integration factories and Spotify wrapper
+│  ├─ constants.py              # lazy integration factories
 │  └─ loader.py                 # prompt loader
 ├─ data.csv                     # CSV used to embed knowledge (optional)
 ├─ requirements.txt
@@ -112,10 +112,6 @@ OPENAI_MAX_RETRIES=2
 LANGSMITH_TRACING=true
 LANGSMITH_API_KEY=...
 LANGSMITH_PROJECT=portfolio-be
-SPOTIFY_CLIENT_ID=...
-SPOTIFY_CLIENT_SECRET=...
-SPOTIFY_REFRESH_TOKEN=...
-SPOTIFY_REDIRECT_URI=https://yourdomain.com/callback
 
 # Chat tracking + persistence
 DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/chatbot
@@ -167,7 +163,7 @@ Open:
 
 ```json
 {
-  "query": "Recommend me songs similar to the ones Nenad listens to",
+  "query": "Recommend five albums from Nenad’s CD collection",
   "visitor_id": "visitor_123",
   "chat_session_id": "session_abc",
   "email": "guest"
@@ -296,3 +292,38 @@ curl -X POST "http://127.0.0.1:8000/ask" \
   -H "Content-Type: application/json" \
   -d '{"query":"Recommend me music similar to Nenad recent listens", "visitor_id":"visitor_123","chat_session_id":"session_abc","email":"guest"}'
 ```
+
+## Film and music catalog
+
+The private collection manager exposes CDs and films under authenticated `/cd-api` routes.
+Music and film recommendations use the SQL catalog. Movie metadata comes from TMDB,
+using `TMBD_READ_ACCESS_TOKEN` (or `TMDB_READ_ACCESS_TOKEN`) or `TMDB_API_KEY`.
+Movie metadata lookups that fail can be retried in the manager. Music recommendations
+select five random albums directly from the CD table, including owned and wanted records.
+
+To import the Letterboxd CSV export and retry incomplete enrichment in the running
+backend, copy the CSV into the container and run:
+
+```sh
+docker cp /home/nenad/films.csv portfolio-be:/tmp/films.csv
+docker exec portfolio-be python -m scripts.catalog_import --csv /tmp/films.csv
+```
+
+The importer is resumable. It leaves unmatched records in the database for review.
+Database startup creates the film table on existing databases.
+
+## Chat request protection
+
+The backend screens portfolio chat requests with OpenAI Decisions using
+`gpt-6-luna` before invoking the assistant. Set a valid `OPENAI_API_KEY` with
+access to Decisions. Relevance must be at least 0.90 and abuse at most 0.10.
+Provider errors stop the request with HTTP 503. Rejected requests and rate limits
+return a structured `rejected` response that redirects the browser to the
+configured SoundCloud page.
+
+The default request limit is six per IP per minute. A third identical normalized
+query within five minutes is rejected. Limits are process-local. For the deployed
+reverse proxy, set `TRUSTED_CHAT_PROXY` to the Docker gateway address only when
+the proxy overwrites `X-Real-IP` with the actual client address. Never trust a
+client-supplied forwarding header from an untrusted peer. The latest six accepted
+turns are used for classification and assistant context.

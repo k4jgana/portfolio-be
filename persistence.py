@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint, create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
@@ -184,6 +184,19 @@ class CD(Base):
     name = Column(String(300), nullable=False)
     artist = Column(String(300), nullable=False)
     have = Column(Boolean, nullable=False, default=False)
+
+
+class Movie(Base):
+    __tablename__ = "movies"
+    __table_args__ = (UniqueConstraint("title", "year", name="uq_movie_title_year"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(300), nullable=False)
+    year = Column(Integer, nullable=False)
+    added_date = Column(String(10), nullable=True)
+    tmdb_id = Column(Integer, nullable=True)
+    metadata_json = Column(JSON, nullable=True)
+    enrichment_status = Column(String(32), nullable=True, default="pending")
 
 
 def _switch_engine(url: str) -> None:

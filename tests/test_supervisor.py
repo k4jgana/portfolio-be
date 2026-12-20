@@ -81,7 +81,7 @@ class SupervisorGraphTests(unittest.TestCase):
             tool_calls=[
                 {
                     "name": "retrieve_music_context",
-                    "args": {"mode": "recent_albums", "limit": 2},
+                    "args": {"mode": "albums", "limit": 2},
                     "id": "music-1",
                     "type": "tool_call",
                 },
@@ -94,11 +94,8 @@ class SupervisorGraphTests(unittest.TestCase):
             ],
         )
         model = ScriptedModel([tool_request, AIMessage(content="Combined answer")])
-        letterboxd = MagicMock()
-        letterboxd.get_nenad_personal_picks.return_value = [{"title": "Movie A", "rating": 5.0}]
-        with patch("tools.spotify.scrape_top_albums", return_value=[{"album": "Album A", "artist": "Artist A"}]), patch(
-            "tools.letterboxd.get_letterboxd_service", return_value=letterboxd
-        ):
+        with patch("tools.music.get_cd_records", return_value=[]), patch("tools.movies.get_db_session") as movie_db:
+            movie_db.return_value.query.return_value.all.return_value = []
             graph = self._graph(model)
             result = graph.invoke({"messages": [HumanMessage(content="Music and movie ideas?")]})
 
@@ -125,8 +122,8 @@ class SupervisorGraphTests(unittest.TestCase):
         self.assertEqual(summary, proposal["summary"])
 
     def test_retrieval_failure_returns_safe_structured_result(self):
-        with patch("tools.spotify.scrape_top_albums", side_effect=RuntimeError("secret detail")):
-            result = user_chat.retrieve_music_context.invoke({"mode": "recent_albums", "limit": 3})
+        with patch("tools.music.get_cd_records", side_effect=RuntimeError("secret detail")):
+            result = user_chat.retrieve_music_context.invoke({"mode": "albums", "limit": 3})
         self.assertEqual(result["status"], "error")
         self.assertNotIn("secret detail", result["message"])
 
@@ -165,6 +162,8 @@ class AuthorizationTests(unittest.TestCase):
             patch.object(app, "_open_db_session", return_value=db),
             patch.object(app, "create_question_submission", return_value="request-1"),
             patch.object(app, "_allow_request", return_value=True),
+            patch.object(app, "_is_repeated_query", return_value=False),
+            patch.object(app, "is_allowed", return_value=True),
             patch.object(app, "upsert_visitor_and_session"),
             patch.object(app, "get_recent_messages", return_value=[]),
             patch.object(app, "save_turn_pair"),

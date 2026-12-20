@@ -1,13 +1,14 @@
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth_verifier import verify_id_token
-from persistence import CD, get_db_session
-from schemas import CDCreate, CDResponse, CDUpdate
+from persistence import CD, Movie, get_db_session
+from services.catalog_metadata import enrich
+from schemas import CDCreate, CDResponse, CDUpdate, MovieCreate, MovieResponse
 
 router = APIRouter(prefix="/cd-api", tags=["CD manager"])
 
@@ -134,5 +135,89 @@ def delete_cd(cd_id: int):
         db.delete(cd)
         db.commit()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+    finally:
+        db.close()
+
+
+@router.get("/movies", response_model=list[MovieResponse], dependencies=[Depends(require_cd_auth)])
+def list_movies():
+    db = _db()
+    try:
+        return db.query(Movie).order_by(Movie.id).all()
+    finally:
+        db.close()
+
+
+@router.post("/movies", response_model=MovieResponse, status_code=201, dependencies=[Depends(require_cd_auth)])
+def create_movie(payload: MovieCreate, background: BackgroundTasks):
+    db = _db()
+    try:
+        if db.query(Movie).filter(func.lower(Movie.title) == payload.title.lower(), Movie.year == payload.year).first():
+            raise HTTPException(status_code=409, detail="That film is already listed.")
+        movie = Movie(**payload.model_dump())
+        db.add(movie)
+        db.commit()
+        db.refresh(movie)
+        background.add_task(enrich, "movie", movie.id)
+        return movie
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That film is already listed.") from exc
+    finally:
+        db.close()
+
+
+@router.put("/movies/{movie_id}", response_model=MovieResponse, dependencies=[Depends(require_cd_auth)])
+def update_movie(movie_id: int, payload: MovieCreate, background: BackgroundTasks):
+    db = _db()
+    try:
+        movie = db.get(Movie, movie_id)
+        if movie is None:
+            raise HTTPException(status_code=404, detail="Film not found.")
+        duplicate = db.query(Movie).filter(func.lower(Movie.title) == payload.title.lower(), Movie.year == payload.year, Movie.id != movie_id).first()
+        if duplicate:
+            raise HTTPException(status_code=409, detail="That film is already listed.")
+        changed = (movie.title, movie.year) != (payload.title, payload.year)
+        movie.title, movie.year, movie.added_date = payload.title, payload.year, payload.added_date
+        if changed:
+            movie.tmdb_id, movie.metadata_json, movie.enrichment_status = None, None, "pending"
+        db.commit()
+        db.refresh(movie)
+        if changed:
+            background.add_task(enrich, "movie", movie.id)
+        return movie
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That film is already listed.") from exc
+    finally:
+        db.close()
+
+
+@router.delete("/movies/{movie_id}", status_code=204, dependencies=[Depends(require_cd_auth)])
+def delete_movie(movie_id: int):
+    db = _db()
+    try:
+        movie = db.get(Movie, movie_id)
+        if movie is None:
+            raise HTTPException(status_code=404, detail="Film not found.")
+        db.delete(movie)
+        db.commit()
+        return Response(status_code=204)
+    finally:
+        db.close()
+
+
+@router.post("/movies/{movie_id}/enrich", response_model=MovieResponse, dependencies=[Depends(require_cd_auth)])
+def retry_movie(movie_id: int, background: BackgroundTasks):
+    db = _db()
+    try:
+        movie = db.get(Movie, movie_id)
+        if movie is None:
+            raise HTTPException(status_code=404, detail="Film not found.")
+        movie.enrichment_status = "pending"
+        db.commit()
+        db.refresh(movie)
+        background.add_task(enrich, "movie", movie.id)
+        return movie
     finally:
         db.close()

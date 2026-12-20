@@ -92,5 +92,26 @@ class CDUpdate(CDCreate):
 
 class CDResponse(CDCreate):
     id: int
+    model_config = {"from_attributes": True}
 
+
+class MovieCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    year: int = Field(ge=1888, le=2100)
+    added_date: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def trim_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Must not be empty.")
+        return value
+
+
+class MovieResponse(MovieCreate):
+    id: int
+    tmdb_id: int | None = None
+    metadata_json: dict | None = None
+    enrichment_status: str | None = None
     model_config = {"from_attributes": True}

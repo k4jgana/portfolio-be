@@ -11,9 +11,9 @@ from agents.supervisor_agent import build_supervisor_node
 from graphs.checkpointing import get_checkpointer
 from schemas import AgentState
 from tools.index import search_nenad_knowledge
-from tools.letterboxd import retrieve_movie_context
+from tools.movies import retrieve_movie_context
 from tools.master_tools import propose_admin_change
-from tools.spotify import retrieve_music_context
+from tools.music import retrieve_music_context
 from utils.constants import get_llm
 
 READ_ONLY_TOOLS: tuple[BaseTool, ...] = (

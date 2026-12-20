@@ -31,10 +31,6 @@ class Settings:
     pinecone_api_key: str | None
     pinecone_index: str
     namespace: str
-    spotify_client_id: str | None
-    spotify_client_secret: str | None
-    spotify_redirect_uri: str | None
-    spotify_refresh_token: str | None
     model_name: str
     model_temperature: float
     model_timeout_seconds: int
@@ -50,10 +46,6 @@ def get_settings() -> Settings:
         pinecone_api_key=os.getenv("PINECONE_API_KEY"),
         pinecone_index=os.getenv("PINECONE_INDEX", "nenad-info"),
         namespace=os.getenv("NAMESPACE", "default"),
-        spotify_client_id=os.getenv("SPOTIFY_CLIENT_ID"),
-        spotify_client_secret=os.getenv("SPOTIFY_CLIENT_SECRET"),
-        spotify_redirect_uri=os.getenv("SPOTIFY_REDIRECT_URI"),
-        spotify_refresh_token=os.getenv("SPOTIFY_REFRESH_TOKEN"),
         model_name=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         model_temperature=_float("OPENAI_TEMPERATURE", 0.2),
         model_timeout_seconds=_int("OPENAI_TIMEOUT_SECONDS", 45, minimum=1),
